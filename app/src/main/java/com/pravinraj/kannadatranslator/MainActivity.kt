@@ -209,7 +209,6 @@ private fun LiveConversationScreen() {
         status = "Listening to ${listeningLanguage.display}"
         statusDetail = if (listeningLanguage == TalkLanguage.TAMIL) "Speak in Tamil now." else "Kannada reply கேளுங்கள்; they can speak now."
         try {
-            engine.cancel()
             engine.startListening(intent)
         } catch (e: Exception) {
             status = "Error"
@@ -429,7 +428,7 @@ private fun LiveConversationScreen() {
                                     paused = false
                                     pausedRef.value = false
                                     status = "Resuming"
-                                    beginListening()
+                                    handler.postDelayed({ beginListening() }, 350)
                                 } else {
                                     paused = true
                                     pausedRef.value = true
@@ -447,7 +446,7 @@ private fun LiveConversationScreen() {
                                 expected = currentExpectedRef.value.other()
                                 currentExpectedRef.value = expected
                                 status = "Listening to ${expected.display}"
-                                beginListening()
+                                handler.postDelayed({ beginListening() }, 350)
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("Switch turn") }
