@@ -1,8 +1,20 @@
 package com.pravinraj.kannadatranslator
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,31 +26,42 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.google.mlkit.nl.translate.DownloadConditions
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.Translator
+import com.google.mlkit.nl.translate.TranslatorOptions
+import java.util.Locale
 
 private val Night = Color(0xFF0B1020)
 private val Panel = Color(0xFF151D31)
@@ -47,6 +70,17 @@ private val Violet = Color(0xFF9B8CFF)
 private val Muted = Color(0xFF9AA7BD)
 
 private enum class AppTab { CONVERSATION, HISTORY, SETTINGS }
+private enum class TalkLanguage(val tag: String, val display: String, val locale: Locale) {
+    TAMIL("ta", "Tamil", Locale("ta", "IN")),
+    KANNADA("kn", "Kannada", Locale("kn", "IN"));
+
+    fun other(): TalkLanguage = if (this == TAMIL) KANNADA else TAMIL
+}
+private data class ConversationLine(
+    val sourceLanguage: TalkLanguage,
+    val original: String,
+    val translated: String
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,34 +106,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun TranslatorApp() {
     var selectedTab by remember { mutableStateOf(AppTab.CONVERSATION) }
-    var sessionStarted by remember { mutableStateOf(false) }
-
     Surface(modifier = Modifier.fillMaxSize(), color = Night) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF17233A), Night, Color(0xFF101528))
-                    )
-                )
+                .background(Brush.verticalGradient(listOf(Color(0xFF17233A), Night, Color(0xFF101528))))
         ) {
-            Box(modifier = Modifier.weight(1f)) {
+            Box(Modifier.weight(1f)) {
                 when (selectedTab) {
-                    AppTab.CONVERSATION -> ConversationScreen(
-                        sessionStarted = sessionStarted,
-                        onStart = { sessionStarted = true },
-                        onEnd = { sessionStarted = false }
-                    )
+                    AppTab.CONVERSATION -> LiveConversationScreen()
                     AppTab.HISTORY -> PlaceholderScreen(
-                        title = "Conversation history",
-                        subtitle = "Your translated conversations will be saved on this phone only.",
-                        note = "Local history will be enabled in a later build."
+                        "Conversation history",
+                        "Conversation history is currently kept in this session only.",
+                        "On-device database storage is the next persistence milestone. No audio is recorded or archived."
                     )
                     AppTab.SETTINGS -> PlaceholderScreen(
-                        title = "Settings",
-                        subtitle = "Choose speech, translation and conversation preferences.",
-                        note = "Online/offline provider comparison and voice settings are still being implemented."
+                        "Settings",
+                        "Translation uses Google ML Kit on-device models.",
+                        "Speech recognition and Tamil/Kannada voice availability depend on the speech and TTS services installed on your phone."
                     )
                 }
             }
@@ -128,203 +152,347 @@ private fun TranslatorApp() {
 }
 
 @Composable
-private fun ConversationScreen(
-    sessionStarted: Boolean,
-    onStart: () -> Unit,
-    onEnd: () -> Unit
-) {
+private fun LiveConversationScreen() {
+    val context = LocalContext.current
+    val activity = context as? ComponentActivity
+    val handler = remember { Handler(Looper.getMainLooper()) }
+    var active by remember { mutableStateOf(false) }
+    var paused by remember { mutableStateOf(false) }
+    var expected by remember { mutableStateOf(TalkLanguage.TAMIL) }
+    var status by remember { mutableStateOf("Ready") }
+    var statusDetail by remember { mutableStateOf("Tap Start Conversation, then speak naturally.") }
+    var partialText by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf("") }
+    var ttsReady by remember { mutableStateOf(false) }
+    var ttsError by remember { mutableStateOf("") }
+    val transcript = remember { mutableStateListOf<ConversationLine>() }
+    val recognizer = remember {
+        if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
+    }
+    val translatorRef = remember { mutableStateOf<Translator?>(null) }
+    val startListeningRef = remember { mutableStateOf<(() -> Unit)?>(null) }
+    val processSpeechRef = remember { mutableStateOf<((String) -> Unit)?>(null) }
+    val currentExpectedRef = remember { mutableStateOf(TalkLanguage.TAMIL) }
+    val activeRef = remember { mutableStateOf(false) }
+    val pausedRef = remember { mutableStateOf(false) }
+    val tts = remember {
+        TextToSpeech(context) { result ->
+            ttsReady = result == TextToSpeech.SUCCESS
+            if (result != TextToSpeech.SUCCESS) ttsError = "Text-to-speech initialization failed."
+        }
+    }
+
+    LaunchedEffect(expected) { currentExpectedRef.value = expected }
+    LaunchedEffect(active) { activeRef.value = active }
+    LaunchedEffect(paused) { pausedRef.value = paused }
+
+    fun beginListening() {
+        val engine = recognizer
+        if (!active || paused) return
+        if (engine == null) {
+            status = "Error"
+            errorText = "No speech recognition service is available on this phone."
+            return
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, expected.locale.toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, expected.locale.toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+        }
+        partialText = ""
+        errorText = ""
+        status = "Listening to ${expected.display}"
+        statusDetail = if (expected == TalkLanguage.TAMIL) "Speak in Tamil now." else "Kannada reply கேளுங்கள்; they can speak now."
+        try {
+            engine.cancel()
+            engine.startListening(intent)
+        } catch (e: Exception) {
+            status = "Error"
+            errorText = e.message ?: "Could not start speech recognition."
+        }
+    }
+    startListeningRef.value = { beginListening() }
+
+    processSpeechRef.value = { spoken ->
+        if (spoken.isNotBlank() && activeRef.value && !pausedRef.value) {
+            status = if (expected == TalkLanguage.TAMIL) "Translating to Kannada" else "Translating to Tamil"
+            statusDetail = "Downloading/checking the on-device language model if needed."
+            partialText = ""
+            val source = expected
+            val target = source.other()
+            translatorRef.value?.close()
+            val options = TranslatorOptions.Builder()
+                .setSourceLanguage(source.tag)
+                .setTargetLanguage(target.tag)
+                .build()
+            val translator = Translation.getClient(options)
+            translatorRef.value = translator
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                .addOnSuccessListener {
+                    translator.translate(spoken)
+                        .addOnSuccessListener { translated ->
+                            if (!activeRef.value || pausedRef.value) return@addOnSuccessListener
+                            transcript.add(ConversationLine(source, spoken, translated))
+                            status = "Speaking ${target.display}"
+                            statusDetail = "Listen to the translated voice. The microphone will resume after playback."
+                            val languageResult = tts.setLanguage(target.locale)
+                            if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
+                                languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                status = "Error"
+                                errorText = "The ${target.display} voice is not installed or supported. Install its voice data in Android Text-to-Speech settings."
+                                return@addOnSuccessListener
+                            }
+                            val utteranceId = "turn-${System.currentTimeMillis()}"
+                            val speakResult = tts.speak(translated, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                            if (speakResult == TextToSpeech.ERROR) {
+                                status = "Error"
+                                errorText = "Could not play the translated voice."
+                            }
+                        }
+                        .addOnFailureListener { e ->
+                            status = "Error"
+                            errorText = "Translation failed: ${e.localizedMessage ?: "unknown error"}"
+                        }
+                }
+                .addOnFailureListener { e ->
+                    status = "Error"
+                    errorText = "Could not download the Tamil/Kannada translation model. Check internet and retry. ${e.localizedMessage ?: ""}"
+                }
+        }
+    }
+
+    DisposableEffect(recognizer) {
+        recognizer?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                status = "Listening to ${currentExpectedRef.value.display}"
+            }
+            override fun onBeginningOfSpeech() { statusDetail = "Speech detected…" }
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { statusDetail = "Processing your sentence…" }
+            override fun onError(error: Int) {
+                if (!activeRef.value || pausedRef.value) return
+                if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                    status = "Listening to ${currentExpectedRef.value.display}"
+                    statusDetail = "Didn't catch that. Please speak again."
+                    handler.postDelayed({ startListeningRef.value?.invoke() }, 900)
+                } else {
+                    status = "Error"
+                    errorText = when (error) {
+                        SpeechRecognizer.ERROR_NETWORK -> "Speech service network error. Check your connection."
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech service timed out. Retry when the connection is stable."
+                        SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error. Check microphone access."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "${currentExpectedRef.value.display} speech recognition is not supported by the installed service."
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "${currentExpectedRef.value.display} speech model is unavailable. Check your speech service language downloads."
+                        else -> "Speech recognition failed (code $error). Tap Retry."
+                    }
+                }
+            }
+            override fun onResults(results: Bundle?) {
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!spoken.isNullOrBlank()) processSpeechRef.value?.invoke(spoken)
+                else if (activeRef.value && !pausedRef.value) handler.postDelayed({ startListeningRef.value?.invoke() }, 500)
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                partialText = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        onDispose {
+            try { recognizer?.cancel(); recognizer?.destroy() } catch (_: Exception) {}
+            translatorRef.value?.close()
+            tts.stop()
+            tts.shutdown()
+        }
+    }
+
+    DisposableEffect(tts) {
+        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                handler.post {
+                    if (activeRef.value && !pausedRef.value) {
+                        expected = currentExpectedRef.value.other()
+                        currentExpectedRef.value = expected
+                        startListeningRef.value?.invoke()
+                    }
+                }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                handler.post {
+                    status = "Error"
+                    errorText = "Voice playback failed. Check installed Tamil/Kannada TTS voices."
+                }
+            }
+            override fun onError(utteranceId: String?, errorCode: Int) = onError(utteranceId)
+        })
+        onDispose { }
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            active = true
+            paused = false
+            expected = TalkLanguage.TAMIL
+            currentExpectedRef.value = TalkLanguage.TAMIL
+            beginListening()
+        } else {
+            status = "Error"
+            errorText = "Microphone permission was denied. Allow it in Android app settings to start."
+        }
+    }
+
+    fun startSession() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            active = true
+            paused = false
+            expected = TalkLanguage.TAMIL
+            currentExpectedRef.value = TalkLanguage.TAMIL
+            if (!ttsReady) {
+                status = "Checking voice service"
+                statusDetail = if (ttsError.isNotBlank()) ttsError else "Waiting for Android text-to-speech."
+            }
+            beginListening()
+        } else {
+            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun endSession() {
+        active = false
+        paused = false
+        recognizer?.cancel()
+        tts.stop()
+        status = "Ready"
+        statusDetail = "Conversation ended. Your text remains visible until you leave this screen."
+        partialText = ""
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 24.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "LIVE VOICE INTERPRETER",
-            color = Teal,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 2.sp
-        )
-        Spacer(Modifier.height(9.dp))
-        Text(
-            text = "Tamil  ↔  Kannada",
-            color = Color.White,
-            fontSize = 29.sp,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = "உங்கள் உரையாடல் உதவியாளர்",
-            color = Muted,
-            fontSize = 15.sp
-        )
-        Spacer(Modifier.height(25.dp))
-
-        Surface(
-            color = Panel.copy(alpha = 0.98f),
-            shape = RoundedCornerShape(26.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
+        Text("LIVE VOICE INTERPRETER", color = Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Spacer(Modifier.height(6.dp))
+        Text("Tamil  ↔  Kannada", color = Color.White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        Text("ஒரே tap-ல் பேசத் தொடங்குங்கள்", color = Muted, fontSize = 13.sp)
+        Spacer(Modifier.height(14.dp))
+        Surface(color = Panel, shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
-                    modifier = Modifier
-                        .size(86.dp)
-                        .background(
-                            if (sessionStarted) Teal.copy(alpha = 0.16f) else Violet.copy(alpha = 0.14f),
-                            CircleShape
-                        ),
+                    Modifier.size(58.dp).background(if (active && !paused) Teal.copy(alpha = 0.15f) else Violet.copy(alpha = 0.14f), CircleShape),
                     contentAlignment = Alignment.Center
-                ) {
-                    Text(if (sessionStarted) "Ⅱ" else "⇄", color = if (sessionStarted) Teal else Violet, fontSize = 34.sp)
+                ) { Text(if (active && !paused) "●" else "⇄", color = if (active && !paused) Teal else Violet, fontSize = 23.sp) }
+                Spacer(Modifier.height(9.dp))
+                Text(status, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                Text(statusDetail, color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center, lineHeight = 17.sp)
+                if (partialText.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(partialText, color = Teal, fontSize = 14.sp, textAlign = TextAlign.Center)
                 }
-                Spacer(Modifier.height(15.dp))
-                Text(
-                    text = if (sessionStarted) "Conversation session started" else "Ready to talk?",
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(7.dp))
-                Text(
-                    text = if (sessionStarted)
-                        "Live speech services are being connected in the next implementation stage."
-                    else
-                        "Start once. Speak Tamil, let the app speak Kannada, then listen to the Kannada reply in Tamil.",
-                    color = Muted,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(20.dp))
+                if (errorText.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(errorText, color = Color(0xFFFF9AA5), fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+                Spacer(Modifier.height(14.dp))
                 Button(
-                    onClick = if (sessionStarted) onEnd else onStart,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (sessionStarted) Color(0xFFFF6B78) else Teal,
-                        contentColor = Night
-                    ),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp)
+                    onClick = { if (active) endSession() else startSession() },
+                    colors = ButtonDefaults.buttonColors(containerColor = if (active) Color(0xFFFF6B78) else Teal, contentColor = Night),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().height(52.dp)
                 ) {
-                    Text(
-                        text = if (sessionStarted) "End Conversation" else "▶  Start Conversation",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp
-                    )
+                    Text(if (active) "End Conversation" else "▶  Start Conversation", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
-                if (sessionStarted) {
-                    Spacer(Modifier.height(10.dp))
-                    Text("Session controls preview only • speech engine not connected yet", color = Muted, fontSize = 11.sp, textAlign = TextAlign.Center)
+                if (active) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                if (paused) {
+                                    paused = false
+                                    status = "Resuming"
+                                    beginListening()
+                                } else {
+                                    paused = true
+                                    recognizer?.cancel()
+                                    tts.stop()
+                                    status = "Paused"
+                                    statusDetail = "Tap Resume when you're ready."
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (paused) "Resume" else "Pause") }
+                        OutlinedButton(
+                            onClick = {
+                                recognizer?.cancel()
+                                expected = expected.other()
+                                currentExpectedRef.value = expected
+                                status = "Listening to ${expected.display}"
+                                beginListening()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Switch turn") }
+                    }
+                    if (status == "Error") {
+                        OutlinedButton(onClick = { errorText = ""; beginListening() }, modifier = Modifier.fillMaxWidth()) {
+                            Text("Retry")
+                        }
+                    }
                 }
             }
-        }
-
-        Spacer(Modifier.height(18.dp))
-        Text(
-            text = "HOW THE CONVERSATION FLOWS",
-            color = Muted,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 1.7.sp
-        )
-        Spacer(Modifier.height(11.dp))
-        FlowCard(
-            number = "01",
-            title = "You speak Tamil",
-            detail = "The app recognizes your Tamil sentence.",
-            accent = Teal
-        )
-        FlowArrow()
-        FlowCard(
-            number = "02",
-            title = "Kannada voice reply",
-            detail = "Your sentence is translated and spoken in Kannada.",
-            accent = Teal
-        )
-        FlowArrow()
-        FlowCard(
-            number = "03",
-            title = "They reply in Kannada",
-            detail = "After playback, the app listens for the other speaker.",
-            accent = Violet
-        )
-        FlowArrow()
-        FlowCard(
-            number = "04",
-            title = "Tamil voice translation",
-            detail = "Their Kannada reply is translated and spoken in Tamil.",
-            accent = Violet
-        )
-        Spacer(Modifier.height(15.dp))
-        Surface(
-            color = Color(0xFF202A40),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = "Both original and translated sentences will appear here during the live conversation.",
-                color = Muted,
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(16.dp)
-            )
         }
         Spacer(Modifier.height(12.dp))
-        Text(
-            text = "Speech recognition • Translation • Voice playback",
-            color = Muted,
-            fontSize = 10.sp,
-            textAlign = TextAlign.Center
-        )
-    }
-}
-
-@Composable
-private fun FlowCard(number: String, title: String, detail: String, accent: Color) {
-    Surface(
-        color = Panel.copy(alpha = 0.94f),
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(15.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(accent.copy(alpha = 0.14f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(number, color = accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("NEXT SPEAKER", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+            Text(expected.display, color = if (expected == TalkLanguage.TAMIL) Teal else Violet, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("CONVERSATION", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text("${transcript.size} turns", color = Muted, fontSize = 10.sp)
+        }
+        Spacer(Modifier.height(7.dp))
+        if (transcript.isEmpty()) {
+            Surface(color = Panel.copy(alpha = 0.7f), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Text("Your Tamil and Kannada sentences will appear here in order.", color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(18.dp))
             }
-            Column(modifier = Modifier.padding(start = 13.dp)) {
-                Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                Text(detail, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(transcript) { line ->
+                    Surface(color = Panel, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(13.dp)) {
+                            Text("${line.sourceLanguage.display} • Original", color = Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(line.original, color = Color.White, fontSize = 15.sp)
+                            Spacer(Modifier.height(7.dp))
+                            Text("${line.sourceLanguage.other().display} • Translation", color = Violet, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(line.translated, color = Color.White, fontSize = 15.sp)
+                        }
+                    }
+                }
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Text("Translation: on-device ML Kit • Speech: Android speech service • No audio recordings saved", color = Muted, fontSize = 9.sp, textAlign = TextAlign.Center)
     }
-}
-
-@Composable
-private fun FlowArrow() {
-    Text("↓", color = Muted, fontSize = 18.sp, modifier = Modifier.padding(vertical = 2.dp))
 }
 
 @Composable
 private fun PlaceholderScreen(title: String, subtitle: String, note: String) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+        modifier = Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
