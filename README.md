@@ -50,6 +50,13 @@ Prefer a ₹0 recurring translation cost if quality and reliability are acceptab
 
 ## Development status
 
-Android project foundation and first debug APK build are complete. The first UI is only a shell; speech recognition, translation, TTS, history, and the phone-call-style live conversation loop are not functional yet.
+- Android project foundation and an earlier debug APK build: completed.
+- Live conversation UI and alternating Tamil/Kannada speech-recognition flow: implemented; pending build and real-device verification.
+- On-device ML Kit translation integration: implemented for Tamil and Kannada; model download and translation quality need device testing.
+- Android Text-to-Speech playback and automatic listen-after-playback: implemented; installed Tamil/Kannada voice availability must be tested on the target phone.
+- Room database for local translated-text history: implemented; persistence and deletion need device verification.
+- No audio recording archive is implemented.
+- Settings, provider selection, robust foreground/background handling, and permanent release signing remain in progress.
+- The app is not yet release-ready. Do not treat source commits as proof of a successful build or tested live translation.
 
 See [Implementation Plan](docs/IMPLEMENTATION-PLAN.md) and [UI Design](docs/UI-DESIGN.md).
