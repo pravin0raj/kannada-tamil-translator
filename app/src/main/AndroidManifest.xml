@@ -11,6 +11,8 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@drawable/ic_launcher_legacy"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="Tamil Kannada Translator"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
