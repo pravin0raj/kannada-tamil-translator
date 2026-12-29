@@ -188,7 +188,8 @@ private fun LiveConversationScreen() {
 
     fun beginListening() {
         val engine = recognizer
-        if (!active || paused) return
+        if (!activeRef.value || pausedRef.value) return
+        val listeningLanguage = currentExpectedRef.value
         if (engine == null) {
             status = "Error"
             errorText = "No speech recognition service is available on this phone."
@@ -196,8 +197,8 @@ private fun LiveConversationScreen() {
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, expected.locale.toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, expected.locale.toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, listeningLanguage.locale.toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, listeningLanguage.locale.toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
@@ -205,8 +206,8 @@ private fun LiveConversationScreen() {
         }
         partialText = ""
         errorText = ""
-        status = "Listening to ${expected.display}"
-        statusDetail = if (expected == TalkLanguage.TAMIL) "Speak in Tamil now." else "Kannada reply கேளுங்கள்; they can speak now."
+        status = "Listening to ${listeningLanguage.display}"
+        statusDetail = if (listeningLanguage == TalkLanguage.TAMIL) "Speak in Tamil now." else "Kannada reply கேளுங்கள்; they can speak now."
         try {
             engine.cancel()
             engine.startListening(intent)
@@ -343,6 +344,8 @@ private fun LiveConversationScreen() {
         if (granted) {
             active = true
             paused = false
+            activeRef.value = true
+            pausedRef.value = false
             expected = TalkLanguage.TAMIL
             currentExpectedRef.value = TalkLanguage.TAMIL
             beginListening()
@@ -356,6 +359,8 @@ private fun LiveConversationScreen() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             active = true
             paused = false
+            activeRef.value = true
+            pausedRef.value = false
             expected = TalkLanguage.TAMIL
             currentExpectedRef.value = TalkLanguage.TAMIL
             if (!ttsReady) {
@@ -371,6 +376,8 @@ private fun LiveConversationScreen() {
     fun endSession() {
         active = false
         paused = false
+        activeRef.value = false
+        pausedRef.value = false
         recognizer?.cancel()
         tts.stop()
         status = "Ready"
@@ -420,10 +427,12 @@ private fun LiveConversationScreen() {
                             onClick = {
                                 if (paused) {
                                     paused = false
+                                    pausedRef.value = false
                                     status = "Resuming"
                                     beginListening()
                                 } else {
                                     paused = true
+                                    pausedRef.value = true
                                     recognizer?.cancel()
                                     tts.stop()
                                     status = "Paused"
@@ -435,7 +444,7 @@ private fun LiveConversationScreen() {
                         OutlinedButton(
                             onClick = {
                                 recognizer?.cancel()
-                                expected = expected.other()
+                                expected = currentExpectedRef.value.other()
                                 currentExpectedRef.value = expected
                                 status = "Listening to ${expected.display}"
                                 beginListening()
