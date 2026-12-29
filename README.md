@@ -6,22 +6,24 @@ An Android conversation assistant for Tamil speakers communicating with Kannada 
 
 - **Distribution:** directly installable Android APK.
 - **Conversation history:** stored locally on the phone only.
-- **Version 1:** two-way push-to-talk with separate Tamil and Kannada microphone actions.
-- **Version 2:** automatic conversation mode after Version 1 is stable.
+- **Version 1:** one-tap, phone-call-style live conversation. Start once; the app automatically alternates Tamil and Kannada turns until End Conversation.
+- **No repeated microphone taps** during the normal conversation flow.
+- **Version 2:** improve interruption handling, barge-in, echo cancellation, and robust turn/language detection.
 - **UI:** modern premium dark-first design.
 - **Development:** native Kotlin + Jetpack Compose.
 - **Build:** GitHub Actions cloud build; no local computer required.
 - **Translation:** evaluate online and offline providers before selecting the production default. The app architecture will support swapping providers.
 
-## Version 1 — Push-to-talk
+## Version 1 — Live conversation
 
-- Tamil speaker: tap the Tamil microphone, speak Tamil, view the Kannada translation, and play it aloud.
-- Kannada speaker: tap the Kannada microphone, speak Kannada, view the Tamil translation, and play it aloud.
-- Show both original and translated text.
-- Keep conversation history locally using Room.
-- Provide clear listening, translating, and playback states.
-- Handle microphone permission denial, network loss, and speech-recognition errors gracefully.
-- Do not store audio recordings or upload conversation history.
+1. Tap **Start Conversation** once.
+2. Speak Tamil. The app recognizes Tamil, translates it into Kannada, and speaks the Kannada translation.
+3. The app pauses recognition while its translated voice is playing to avoid hearing itself.
+4. It automatically listens for the other person's Kannada reply.
+5. It translates the Kannada reply into Tamil and speaks it aloud.
+6. It resumes listening for the next Tamil turn and repeats until **End Conversation** is tapped.
+
+The screen shows both original and translated text, the current speaker/listening state, and clear recovery controls. The normal conversation flow does not require tapping separate language microphones.
 
 ## Translation options under evaluation
 
@@ -30,16 +32,12 @@ An Android conversation assistant for Tamil speakers communicating with Kannada 
 
 The app will use a TranslationProvider interface so the selected provider can be changed without rewriting the conversation UI. No claim of offline support will be made until the actual Tamil ↔ Kannada model and quality are verified.
 
-## Version 2 — Automatic conversation mode
-
-Add a one-tap conversation mode after push-to-talk is stable. It will alternate between Tamil and Kannada turns with safeguards against the phone hearing its own text-to-speech output.
-
 ## Platform and build
 
 - Native Android app (Kotlin + Jetpack Compose)
 - Target device: Nothing Phone 3 / Android 17
 - Cloud build through GitHub Actions
-- Deliver a signed APK for direct installation
+- Deliver a signed APK for direct installation and future updates using the same permanent signing key
 - Keep release signing credentials and API secrets out of the repository
 
 ## Privacy
@@ -52,6 +50,6 @@ Prefer a ₹0 recurring translation cost if quality and reliability are acceptab
 
 ## Development status
 
-Requirements and implementation roadmap captured. Android project implementation and device testing are in progress.
+Android project foundation and first debug APK build are complete. The first UI is only a shell; speech recognition, translation, TTS, history, and the phone-call-style live conversation loop are not functional yet.
 
 See [Implementation Plan](docs/IMPLEMENTATION-PLAN.md) and [UI Design](docs/UI-DESIGN.md).
