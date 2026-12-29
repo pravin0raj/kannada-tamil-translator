@@ -32,6 +32,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -62,6 +67,8 @@ import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -122,11 +129,7 @@ private fun TranslatorApp() {
                 when (selectedTab) {
                     AppTab.CONVERSATION -> LiveConversationScreen()
                     AppTab.HISTORY -> HistoryScreen()
-                    AppTab.SETTINGS -> PlaceholderScreen(
-                        "Settings",
-                        "Translation uses Google ML Kit on-device models.",
-                        "Speech recognition and Tamil/Kannada voice availability depend on the speech and TTS services installed on your phone."
-                    )
+                    AppTab.SETTINGS -> SettingsScreen()
                 }
             }
             NavigationBar(containerColor = Color(0xFF111A2B)) {
@@ -159,6 +162,7 @@ private fun LiveConversationScreen() {
     val handler = remember { Handler(Looper.getMainLooper()) }
     val database = remember { ConversationDatabase.getInstance(context) }
     val scope = rememberCoroutineScope()
+    val preferences = remember { context.getSharedPreferences("translator_settings", android.content.Context.MODE_PRIVATE) }
     var active by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var expected by remember { mutableStateOf(TalkLanguage.TAMIL) }
@@ -251,6 +255,11 @@ private fun LiveConversationScreen() {
                             }
                             status = "Speaking ${target.display}"
                             statusDetail = "Listen to the translated voice. The microphone will resume after playback."
+                            tts.setSpeechRate(preferences.getFloat("speech_rate", 1.0f))
+                            val voiceKey = if (target == TalkLanguage.TAMIL) "tamil_voice" else "kannada_voice"
+                            preferences.getString(voiceKey, null)?.let { selectedName ->
+                                tts.voices?.firstOrNull { it.name == selectedName }?.let { tts.voice = it }
+                            }
                             val languageResult = tts.setLanguage(target.locale)
                             if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
                                 languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
@@ -569,6 +578,128 @@ private fun HistoryScreen() {
 }
 
 @Composable
+
+@Composable
+private fun SettingsScreen() {
+    val context = LocalContext.current
+    val db = remember { ConversationDatabase.getInstance(context) }
+    val prefs = remember { context.getSharedPreferences("translator_settings", android.content.Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+    var rate by remember { mutableStateOf(prefs.getFloat("speech_rate", 1.0f)) }
+    var voiceNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+    var ready by remember { mutableStateOf(false) }
+    var tamilVoice by remember { mutableStateOf(prefs.getString("tamil_voice", "").orEmpty()) }
+    var kannadaVoice by remember { mutableStateOf(prefs.getString("kannada_voice", "").orEmpty()) }
+    var tamilMenu by remember { mutableStateOf(false) }
+    var kannadaMenu by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    var models by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var modelMessage by remember { mutableStateOf("Checking downloaded models…") }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    DisposableEffect(context) {
+        val engine = TextToSpeech(context) { result ->
+            ready = result == TextToSpeech.SUCCESS
+            if (result == TextToSpeech.SUCCESS) {
+                voiceNames = ttsEngine?.voices?.filter { it.locale.language == "ta" || it.locale.language == "kn" }?.map { it.locale.language + "|" + it.name } ?: emptyList()
+            }
+        }
+        ttsEngine = engine
+        onDispose { try { engine.stop(); engine.shutdown() } catch (_: Exception) {} }
+    }
+    LaunchedEffect(Unit) {
+        RemoteModelManager.getInstance().getDownloadedModels(TranslateRemoteModel::class.java)
+            .addOnSuccessListener { result -> models = result.map { it.language }.toSet(); modelMessage = "Model status checked" }
+            .addOnFailureListener { modelMessage = "Could not check model status" }
+    }
+    fun replay() {
+        scope.launch {
+            val item = withContext(Dispatchers.IO) { db.conversationDao().getAll().firstOrNull() }
+            if (item == null) { status = "No saved translation yet."; return@launch }
+            val engine = ttsEngine
+            if (engine == null || !ready) { status = "Text-to-speech is not ready."; return@launch }
+            val isTamilSource = item.sourceLanguage == "TAMIL"
+            val lang = if (isTamilSource) Locale("kn", "IN") else Locale("ta", "IN")
+            val voiceKey = if (isTamilSource) "kannada_voice" else "tamil_voice"
+            val check = engine.setLanguage(lang)
+            if (check == TextToSpeech.LANG_MISSING_DATA || check == TextToSpeech.LANG_NOT_SUPPORTED) {
+                status = "Required voice is unavailable in Android settings."; return@launch
+            }
+            engine.setSpeechRate(rate)
+            prefs.getString(voiceKey, null)?.let { name -> engine.voices?.firstOrNull { it.name == name }?.let { engine.voice = it } }
+            engine.speak(item.translatedText, TextToSpeech.QUEUE_FLUSH, null, "repeat-last")
+            status = "Playing the latest translation."
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Text("SETTINGS", color = Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Spacer(Modifier.height(8.dp))
+        Text("Voice & translation", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Text("Preferences are stored on this phone.", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(14.dp))
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Speech speed: " + String.format("%.2f", rate) + "×", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Slider(value = rate, onValueChange = { rate = it; prefs.edit().putFloat("speech_rate", it).apply() }, valueRange = 0.75f..1.25f)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Tamil voice", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(if (tamilVoice.isBlank()) "System default" else tamilVoice, color = Muted, fontSize = 11.sp)
+                Box {
+                    OutlinedButton(onClick = { tamilMenu = true }, enabled = voiceNames.any { it.startsWith("ta|") }) { Text("Choose Tamil voice") }
+                    DropdownMenu(expanded = tamilMenu, onDismissRequest = { tamilMenu = false }) {
+                        DropdownMenuItem(text = { Text("System default") }, onClick = { tamilVoice = ""; prefs.edit().remove("tamil_voice").apply(); tamilMenu = false })
+                        voiceNames.filter { it.startsWith("ta|") }.forEach { v ->
+                            DropdownMenuItem(text = { Text(v.substringAfter("|")) }, onClick = { tamilVoice = v.substringAfter("|"); prefs.edit().putString("tamil_voice", tamilVoice).apply(); tamilMenu = false })
+                        }
+                    }
+                }
+                Text("Kannada voice", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(if (kannadaVoice.isBlank()) "System default" else kannadaVoice, color = Muted, fontSize = 11.sp)
+                Box {
+                    OutlinedButton(onClick = { kannadaMenu = true }, enabled = voiceNames.any { it.startsWith("kn|") }) { Text("Choose Kannada voice") }
+                    DropdownMenu(expanded = kannadaMenu, onDismissRequest = { kannadaMenu = false }) {
+                        DropdownMenuItem(text = { Text("System default") }, onClick = { kannadaVoice = ""; prefs.edit().remove("kannada_voice").apply(); kannadaMenu = false })
+                        voiceNames.filter { it.startsWith("kn|") }.forEach { v ->
+                            DropdownMenuItem(text = { Text(v.substringAfter("|")) }, onClick = { kannadaVoice = v.substringAfter("|"); prefs.edit().putString("kannada_voice", kannadaVoice).apply(); kannadaMenu = false })
+                        }
+                    }
+                }
+                if (!ready) Text("Loading Android voices…", color = Muted, fontSize = 10.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Offline translation models", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(modelMessage, color = Muted, fontSize = 11.sp)
+                Text("Tamil: " + if ("ta" in models) "Downloaded" else "Not downloaded", color = if ("ta" in models) Teal else Muted, fontSize = 13.sp)
+                Text("Kannada: " + if ("kn" in models) "Downloaded" else "Not downloaded", color = if ("kn" in models) Teal else Muted, fontSize = 13.sp)
+                Text("Speech recognition may still need internet or a separate speech pack.", color = Muted, fontSize = 10.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Quick actions", color = Color.White, fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = { replay() }, modifier = Modifier.fillMaxWidth()) { Text("▶ Repeat last translation") }
+                if (status.isNotBlank()) Text(status, color = Muted, fontSize = 11.sp)
+                OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth()) { Text("Clear conversation history") }
+            }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(onDismissRequest = { confirmClear = false }, title = { Text("Clear all history?") },
+            text = { Text("All saved conversation text on this phone will be deleted. Audio recordings are not stored.") },
+            confirmButton = { TextButton(onClick = { scope.launch { withContext(Dispatchers.IO) { db.conversationDao().deleteAll() }; confirmClear = false; status = "History cleared." } }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } })
+    }
+}
+
 private fun PlaceholderScreen(title: String, subtitle: String, note: String) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
