@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +63,11 @@ import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.pravinraj.kannadatranslator.history.ConversationDatabase
+import com.pravinraj.kannadatranslator.history.ConversationRecord
 
 private val Night = Color(0xFF0B1020)
 private val Panel = Color(0xFF151D31)
@@ -115,11 +121,7 @@ private fun TranslatorApp() {
             Box(Modifier.weight(1f)) {
                 when (selectedTab) {
                     AppTab.CONVERSATION -> LiveConversationScreen()
-                    AppTab.HISTORY -> PlaceholderScreen(
-                        "Conversation history",
-                        "Conversation history is currently kept in this session only.",
-                        "On-device database storage is the next persistence milestone. No audio is recorded or archived."
-                    )
+                    AppTab.HISTORY -> HistoryScreen()
                     AppTab.SETTINGS -> PlaceholderScreen(
                         "Settings",
                         "Translation uses Google ML Kit on-device models.",
@@ -154,8 +156,9 @@ private fun TranslatorApp() {
 @Composable
 private fun LiveConversationScreen() {
     val context = LocalContext.current
-    val activity = context as? ComponentActivity
     val handler = remember { Handler(Looper.getMainLooper()) }
+    val database = remember { ConversationDatabase.getInstance(context) }
+    val scope = rememberCoroutineScope()
     var active by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
     var expected by remember { mutableStateOf(TalkLanguage.TAMIL) }
@@ -237,6 +240,15 @@ private fun LiveConversationScreen() {
                         .addOnSuccessListener { translated ->
                             if (!activeRef.value || pausedRef.value) return@addOnSuccessListener
                             transcript.add(ConversationLine(source, spoken, translated))
+                            scope.launch(Dispatchers.IO) {
+                                database.conversationDao().insert(
+                                    ConversationRecord(
+                                        sourceLanguage = source.name,
+                                        originalText = spoken,
+                                        translatedText = translated
+                                    )
+                                )
+                            }
                             status = "Speaking ${target.display}"
                             statusDetail = "Listen to the translated voice. The microphone will resume after playback."
                             val languageResult = tts.setLanguage(target.locale)
@@ -494,6 +506,65 @@ private fun LiveConversationScreen() {
         }
         Spacer(Modifier.height(8.dp))
         Text("Translation: on-device ML Kit • Speech: Android speech service • No audio recordings saved", color = Muted, fontSize = 9.sp, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun HistoryScreen() {
+    val context = LocalContext.current
+    val database = remember { ConversationDatabase.getInstance(context) }
+    val scope = rememberCoroutineScope()
+    var records by remember { mutableStateOf<List<ConversationRecord>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        records = withContext(Dispatchers.IO) { database.conversationDao().getAll() }
+        loading = false
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 22.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("LOCAL HISTORY", color = Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+        Spacer(Modifier.height(8.dp))
+        Text("Your conversations", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+        Text("Stored only on this phone • No audio recordings", color = Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(14.dp))
+        if (records.isNotEmpty()) {
+            OutlinedButton(onClick = {
+                scope.launch {
+                    withContext(Dispatchers.IO) { database.conversationDao().deleteAll() }
+                    records = emptyList()
+                }
+            }, modifier = Modifier.fillMaxWidth()) {
+                Text("Clear conversation history")
+            }
+        }
+        when {
+            loading -> Text("Loading history…", color = Muted, modifier = Modifier.padding(24.dp))
+            records.isEmpty() -> Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Text("No saved conversations yet. Start a live translation and your text turns will appear here.", color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(20.dp))
+            }
+            else -> LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(records, key = { it.id }) { record ->
+                    Surface(color = Panel, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text(record.sourceLanguage + " • Original", color = Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(record.originalText, color = Color.White, fontSize = 15.sp)
+                            Spacer(Modifier.height(6.dp))
+                            Text((if (record.sourceLanguage == "TAMIL") "KANNADA" else "TAMIL") + " • Translation", color = Violet, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(record.translatedText, color = Color.White, fontSize = 15.sp)
+                            Spacer(Modifier.height(5.dp))
+                            Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(record.createdAt)), color = Muted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
