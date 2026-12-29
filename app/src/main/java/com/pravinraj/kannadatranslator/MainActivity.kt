@@ -578,8 +578,6 @@ private fun HistoryScreen() {
 }
 
 @Composable
-
-@Composable
 private fun SettingsScreen() {
     val context = LocalContext.current
     val db = remember { ConversationDatabase.getInstance(context) }
@@ -700,6 +698,7 @@ private fun SettingsScreen() {
     }
 }
 
+@Composable
 private fun PlaceholderScreen(title: String, subtitle: String, note: String) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
