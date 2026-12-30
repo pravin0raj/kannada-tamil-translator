@@ -249,11 +249,11 @@ private fun LiveConversationScreen() {
 
     processSpeechRef.value = { spoken ->
         if (spoken.isNotBlank() && activeRef.value && !pausedRef.value) {
-            status = if (expected == TalkLanguage.TAMIL) "Translating to Kannada" else "Translating to Tamil"
-            statusDetail = "Downloading/checking the on-device language model if needed."
             partialText = ""
             val source = detectedLanguageRef.value ?: currentExpectedRef.value
             val target = source.other()
+            status = "Translating to ${target.display}"
+            statusDetail = "Detected ${source.display}. Checking the on-device translation model."
             expected = target
             currentExpectedRef.value = target
             translatorRef.value?.close()
@@ -314,7 +314,11 @@ private fun LiveConversationScreen() {
     DisposableEffect(recognizer) {
         recognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                status = "Listening to ${currentExpectedRef.value.display}"
+                status = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    "Listening for Tamil or Kannada"
+                } else {
+                    "Listening to ${currentExpectedRef.value.display}"
+                }
             }
             override fun onBeginningOfSpeech() { statusDetail = "Speech detected…" }
             override fun onRmsChanged(rmsdB: Float) {}
