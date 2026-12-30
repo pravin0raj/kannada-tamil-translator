@@ -194,7 +194,15 @@ private fun LiveConversationScreen() {
                     statusDetail = if (state == "Listening") "Speak in Tamil or Kannada. Language is identified automatically." else "Processing on this phone."
                 }
             } },
-            onText = { language, spoken -> processSpeechRef.value?.invoke(language, spoken) },
+            // Whisper invokes callbacks from its IO worker. Compose state and
+            // translation/TTS orchestration must run on Android's main thread.
+            onText = { language, spoken ->
+                handler.post {
+                    if (activeRef.value && !pausedRef.value) {
+                        processSpeechRef.value?.invoke(language, spoken)
+                    }
+                }
+            },
             onError = { message -> handler.post { status = "Error"; errorText = message } }
         )
     }
