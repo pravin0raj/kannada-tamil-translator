@@ -170,7 +170,7 @@ private fun LiveConversationScreen() {
     var ttsReady by remember { mutableStateOf(false) }
     var ttsError by remember { mutableStateOf("") }
     val transcript = remember { mutableStateListOf<ConversationLine>() }
-    val translatorRef = remember { mutableStateOf<Translator?>(null) }
+    val translatorsRef = remember { mutableStateOf<Map<TalkLanguage, Translator>>(emptyMap()) }
     val startListeningRef = remember { mutableStateOf<(() -> Unit)?>(null) }
     val processSpeechRef = remember { mutableStateOf<((TalkLanguage, String) -> Unit)?>(null) }
     val activeRef = remember { mutableStateOf(false) }
@@ -226,63 +226,43 @@ private fun LiveConversationScreen() {
             status = "Translating to ${target.display}"
             statusDetail = "Detected ${source.display}. Checking the on-device translation model."
             expected = target
-            translatorRef.value?.close()
-            val options = TranslatorOptions.Builder()
-                .setSourceLanguage(source.tag)
-                .setTargetLanguage(target.tag)
-                .build()
-            val translator = Translation.getClient(options)
-            translatorRef.value = translator
+            val translator = translatorsRef.value[source] ?: Translation.getClient(
+                TranslatorOptions.Builder().setSourceLanguage(source.tag).setTargetLanguage(target.tag).build()
+            ).also { created -> translatorsRef.value = translatorsRef.value + (source to created) }
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
                 .addOnSuccessListener {
+                    if (!activeRef.value || pausedRef.value) return@addOnSuccessListener
                     translator.translate(spoken)
                         .addOnSuccessListener { translated ->
                             if (!activeRef.value || pausedRef.value) return@addOnSuccessListener
                             transcript.add(ConversationLine(source, spoken, translated))
                             scope.launch(Dispatchers.IO) {
-                                database.conversationDao().insert(
-                                    ConversationRecord(
-                                        sourceLanguage = source.name,
-                                        originalText = spoken,
-                                        translatedText = translated
-                                    )
-                                )
+                                database.conversationDao().insert(ConversationRecord(sourceLanguage = source.name, originalText = spoken, translatedText = translated))
                             }
                             status = "Speaking ${target.display}"
                             statusDetail = "Listen to the translated voice. The microphone will resume after playback."
                             tts.setSpeechRate(preferences.getFloat("speech_rate", 1.0f))
                             val voiceKey = if (target == TalkLanguage.TAMIL) "tamil_voice" else "kannada_voice"
-                            preferences.getString(voiceKey, null)?.let { selectedName ->
-                                tts.voices?.firstOrNull { it.name == selectedName }?.let { tts.voice = it }
-                            }
+                            preferences.getString(voiceKey, null)?.let { selectedName -> tts.voices?.firstOrNull { it.name == selectedName }?.let { tts.voice = it } }
                             val languageResult = tts.setLanguage(target.locale)
-                            if (languageResult == TextToSpeech.LANG_MISSING_DATA ||
-                                languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            if (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED) {
                                 status = "Error"
                                 errorText = "The ${target.display} voice is not installed or supported. Install its voice data in Android Text-to-Speech settings."
                                 return@addOnSuccessListener
                             }
                             val utteranceId = "turn-${System.currentTimeMillis()}"
-                            val speakResult = tts.speak(translated, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
-                            if (speakResult == TextToSpeech.ERROR) {
-                                status = "Error"
-                                errorText = "Could not play the translated voice."
+                            if (tts.speak(translated, TextToSpeech.QUEUE_FLUSH, null, utteranceId) == TextToSpeech.ERROR) {
+                                status = "Error"; errorText = "Could not play the translated voice."
                             }
                         }
-                        .addOnFailureListener { e ->
-                            status = "Error"
-                            errorText = "Translation failed: ${e.localizedMessage ?: "unknown error"}"
-                        }
+                        .addOnFailureListener { e -> status = "Error"; errorText = "Translation failed: ${e.localizedMessage ?: "unknown error"}" }
                 }
-                .addOnFailureListener { e ->
-                    status = "Error"
-                    errorText = "Could not download the Tamil/Kannada translation model. Check internet and retry. ${e.localizedMessage ?: ""}"
-                }
+                .addOnFailureListener { e -> status = "Error"; errorText = "Could not download the Tamil/Kannada translation model. Check internet and retry. ${e.localizedMessage ?: ""}" }
         }
     }
 
     DisposableEffect(whisperEngine) {
-        onDispose { whisperEngine.release(); translatorRef.value?.close(); tts.stop(); tts.shutdown() }
+        onDispose { whisperEngine.release(); translatorsRef.value.values.forEach { it.close() }; tts.stop(); tts.shutdown() }
     }
 
     DisposableEffect(tts) {
