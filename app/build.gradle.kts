@@ -41,6 +41,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
 
+    // Local multilingual Whisper speech recognition (ARM64, offline after model download).
+    implementation("dev.ffmpegkit-maintained:whisper-android:1.0.0")
+
     // Google ML Kit on-device translation; Tamil (ta) and Kannada (kn) are supported.
     implementation("com.google.mlkit:translate:17.0.3")
 
