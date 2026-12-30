@@ -180,6 +180,7 @@ private fun LiveConversationScreen() {
     val startListeningRef = remember { mutableStateOf<(() -> Unit)?>(null) }
     val processSpeechRef = remember { mutableStateOf<((String) -> Unit)?>(null) }
     val currentExpectedRef = remember { mutableStateOf(TalkLanguage.TAMIL) }
+    val detectedLanguageRef = remember { mutableStateOf<TalkLanguage?>(null) }
     val activeRef = remember { mutableStateOf(false) }
     val pausedRef = remember { mutableStateOf(false) }
     val tts = remember {
@@ -204,8 +205,23 @@ private fun LiveConversationScreen() {
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, listeningLanguage.locale.toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, listeningLanguage.locale.toLanguageTag())
+            // Android 14+ speech services can detect either supported language per utterance.
+            // Do not pin recognition to the previous speaker; that caused Tamil to be
+            // transcribed as Kannada (and vice versa) when the conversation turn changed.
+            if (android.os.Build.VERSION.SDK_INT >= 34) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
+                    arrayListOf("ta-IN", "kn-IN")
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
+                    RecognizerIntent.LANGUAGE_SWITCH_BALANCED
+                )
+            } else {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, listeningLanguage.locale.toLanguageTag())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, listeningLanguage.locale.toLanguageTag())
+            }
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
@@ -213,8 +229,15 @@ private fun LiveConversationScreen() {
         }
         partialText = ""
         errorText = ""
-        status = "Listening to ${listeningLanguage.display}"
-        statusDetail = if (listeningLanguage == TalkLanguage.TAMIL) "Speak in Tamil now." else "Kannada reply கேளுங்கள்; they can speak now."
+        detectedLanguageRef.value = null
+        status = if (android.os.Build.VERSION.SDK_INT >= 34) "Listening for Tamil or Kannada" else "Listening to ${listeningLanguage.display}"
+        statusDetail = if (android.os.Build.VERSION.SDK_INT >= 34) {
+            "Speak naturally in Tamil or Kannada. The speech service will identify the language."
+        } else if (listeningLanguage == TalkLanguage.TAMIL) {
+            "Speak in Tamil now. Automatic language detection needs Android 14+ and a compatible speech service."
+        } else {
+            "Speak in Kannada now. Automatic language detection needs Android 14+ and a compatible speech service."
+        }
         try {
             engine.startListening(intent)
         } catch (e: Exception) {
@@ -229,8 +252,10 @@ private fun LiveConversationScreen() {
             status = if (expected == TalkLanguage.TAMIL) "Translating to Kannada" else "Translating to Tamil"
             statusDetail = "Downloading/checking the on-device language model if needed."
             partialText = ""
-            val source = expected
+            val source = detectedLanguageRef.value ?: currentExpectedRef.value
             val target = source.other()
+            expected = target
+            currentExpectedRef.value = target
             translatorRef.value?.close()
             val options = TranslatorOptions.Builder()
                 .setSourceLanguage(source.tag)
@@ -324,6 +349,21 @@ private fun LiveConversationScreen() {
             override fun onPartialResults(partialResults: Bundle?) {
                 partialText = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
             }
+            override fun onLanguageDetection(results: Bundle) {
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    val tag = results.getString(SpeechRecognizer.DETECTED_LANGUAGE).orEmpty()
+                    val detected = when {
+                        tag.startsWith("ta", ignoreCase = true) -> TalkLanguage.TAMIL
+                        tag.startsWith("kn", ignoreCase = true) -> TalkLanguage.KANNADA
+                        else -> null
+                    }
+                    if (detected != null) {
+                        detectedLanguageRef.value = detected
+                        status = "Listening to ${detected.display}"
+                        statusDetail = "Detected language: ${detected.display}"
+                    }
+                }
+            }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         onDispose {
@@ -340,8 +380,8 @@ private fun LiveConversationScreen() {
             override fun onDone(utteranceId: String?) {
                 handler.post {
                     if (activeRef.value && !pausedRef.value) {
-                        expected = currentExpectedRef.value.other()
-                        currentExpectedRef.value = expected
+                        // processSpeech sets the next-speaker hint from the language
+                        // actually detected, rather than blindly toggling the old turn.
                         startListeningRef.value?.invoke()
                     }
                 }
