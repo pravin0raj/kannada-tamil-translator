@@ -72,7 +72,10 @@ class WhisperSpeechEngine(
                             }
                         }
                     }
-                    if (partial.length() != MODEL_SIZE_BYTES) {
+                    // Hugging Face may report a different transfer length for Xet/CDN
+                    // responses. Validate the complete model by its official SHA-256,
+                    // not by a hard-coded Content-Length value.
+                    if (partial.length() < MIN_MODEL_SIZE_BYTES) {
                         throw IllegalStateException("Whisper model download is incomplete. Please retry.")
                     }
                     val digest = MessageDigest.getInstance("SHA-256")
@@ -282,7 +285,7 @@ class WhisperSpeechEngine(
     companion object {
         // Canonical multilingual base model from the upstream whisper.cpp model repository.
         private const val MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
-        private const val MODEL_SIZE_BYTES = 147_951_465L
+        private const val MIN_MODEL_SIZE_BYTES = 100_000_000L
         private const val MODEL_SHA256 = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
     }
 }
