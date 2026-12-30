@@ -80,7 +80,7 @@ private val Violet = Color(0xFF9B8CFF)
 private val Muted = Color(0xFF9AA7BD)
 
 private enum class AppTab { CONVERSATION, HISTORY, SETTINGS }
-private enum class TalkLanguage(val tag: String, val display: String, val locale: Locale) {
+enum class TalkLanguage(val tag: String, val display: String, val locale: Locale) {
     TAMIL("ta", "Tamil", Locale("ta", "IN")),
     KANNADA("kn", "Kannada", Locale("kn", "IN"));
 
