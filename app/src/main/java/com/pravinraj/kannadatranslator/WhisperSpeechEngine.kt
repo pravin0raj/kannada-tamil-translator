@@ -174,7 +174,7 @@ class WhisperSpeechEngine(
                 }
                 if (speechStarted) for (i in 0 until count) utterance.add(frame[i])
                 val maxSamples = sampleRate * 14
-                if (speechStarted && ((silentFrames >= 12 && speechFrames >= 2) || utterance.size >= maxSamples)) {
+                if (speechStarted && ((silentFrames >= 7 && speechFrames >= 2) || utterance.size >= maxSamples)) {
                     val samples = utterance.toShortArray()
                     utterance.clear()
                     preRoll.clear()
@@ -250,13 +250,22 @@ class WhisperSpeechEngine(
     private fun detectScript(text: String): TalkLanguage? {
         var tamil = 0
         var kannada = 0
+        var otherLetters = 0
         text.codePoints().forEach { cp ->
-            if (cp in 0x0B80..0x0BFF) tamil++
-            if (cp in 0x0C80..0x0CFF) kannada++
+            if (Character.isLetter(cp)) {
+                when (cp) {
+                    in 0x0B80..0x0BFF -> tamil++
+                    in 0x0C80..0x0CFF -> kannada++
+                    else -> otherLetters++
+                }
+            }
         }
+        // Do not label Arabic/Latin/other-script hallucinations as Tamil or Kannada.
+        // Mixed-script and uncertain output is rejected instead of polluting history.
+        if (otherLetters > 0 || (tamil > 0 && kannada > 0)) return null
         return when {
-            tamil > 0 && kannada == 0 -> TalkLanguage.TAMIL
-            kannada > 0 && tamil == 0 -> TalkLanguage.KANNADA
+            tamil >= 2 -> TalkLanguage.TAMIL
+            kannada >= 2 -> TalkLanguage.KANNADA
             else -> null
         }
     }
