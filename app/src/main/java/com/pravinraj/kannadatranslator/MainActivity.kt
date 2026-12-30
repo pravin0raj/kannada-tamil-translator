@@ -6,9 +6,6 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
@@ -173,14 +170,9 @@ private fun LiveConversationScreen() {
     var ttsReady by remember { mutableStateOf(false) }
     var ttsError by remember { mutableStateOf("") }
     val transcript = remember { mutableStateListOf<ConversationLine>() }
-    val recognizer = remember {
-        if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
-    }
     val translatorRef = remember { mutableStateOf<Translator?>(null) }
     val startListeningRef = remember { mutableStateOf<(() -> Unit)?>(null) }
-    val processSpeechRef = remember { mutableStateOf<((String) -> Unit)?>(null) }
-    val currentExpectedRef = remember { mutableStateOf(TalkLanguage.TAMIL) }
-    val detectedLanguageRef = remember { mutableStateOf<TalkLanguage?>(null) }
+    val processSpeechRef = remember { mutableStateOf<((TalkLanguage, String) -> Unit)?>(null) }
     val activeRef = remember { mutableStateOf(false) }
     val pausedRef = remember { mutableStateOf(false) }
     val tts = remember {
@@ -190,67 +182,38 @@ private fun LiveConversationScreen() {
         }
     }
 
-    LaunchedEffect(expected) { currentExpectedRef.value = expected }
     LaunchedEffect(active) { activeRef.value = active }
     LaunchedEffect(paused) { pausedRef.value = paused }
 
+    val whisperEngine = remember {
+        WhisperSpeechEngine(
+            context = context,
+            onState = { state -> handler.post {
+                if (activeRef.value && !pausedRef.value) {
+                    status = if (state == "Listening") "Listening for Tamil or Kannada" else state
+                    statusDetail = if (state == "Listening") "Speak in Tamil or Kannada. Language is identified automatically." else "Processing on this phone."
+                }
+            } },
+            onText = { language, spoken -> processSpeechRef.value?.invoke(language, spoken) },
+            onError = { message -> handler.post { status = "Error"; errorText = message } }
+        )
+    }
+
     fun beginListening() {
-        val engine = recognizer
         if (!activeRef.value || pausedRef.value) return
-        val listeningLanguage = currentExpectedRef.value
-        if (engine == null) {
-            status = "Error"
-            errorText = "No speech recognition service is available on this phone."
-            return
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            // Android 14+ speech services can detect either supported language per utterance.
-            // Do not pin recognition to the previous speaker; that caused Tamil to be
-            // transcribed as Kannada (and vice versa) when the conversation turn changed.
-            if (android.os.Build.VERSION.SDK_INT >= 34) {
-                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES,
-                    arrayListOf("ta-IN", "kn-IN")
-                )
-                putExtra(
-                    RecognizerIntent.EXTRA_ENABLE_LANGUAGE_SWITCH,
-                    RecognizerIntent.LANGUAGE_SWITCH_BALANCED
-                )
-            } else {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, listeningLanguage.locale.toLanguageTag())
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, listeningLanguage.locale.toLanguageTag())
-            }
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-        }
         partialText = ""
         errorText = ""
-        detectedLanguageRef.value = null
-        status = if (android.os.Build.VERSION.SDK_INT >= 34) "Listening for Tamil or Kannada" else "Listening to ${listeningLanguage.display}"
-        statusDetail = if (android.os.Build.VERSION.SDK_INT >= 34) {
-            "Speak naturally in Tamil or Kannada. The speech service will identify the language."
-        } else if (listeningLanguage == TalkLanguage.TAMIL) {
-            "Speak in Tamil now. Automatic language detection needs Android 14+ and a compatible speech service."
-        } else {
-            "Speak in Kannada now. Automatic language detection needs Android 14+ and a compatible speech service."
-        }
-        try {
-            engine.startListening(intent)
-        } catch (e: Exception) {
-            status = "Error"
-            errorText = e.message ?: "Could not start speech recognition."
-        }
+        status = "Preparing offline speech model"
+        statusDetail = "First setup downloads the multilingual Whisper model. Audio stays on this phone."
+        whisperEngine.start()
     }
     startListeningRef.value = { beginListening() }
 
-    processSpeechRef.value = { spoken ->
+        processSpeechRef.value = { source, spoken ->
         if (spoken.isNotBlank() && activeRef.value && !pausedRef.value) {
             partialText = ""
-            val source = detectedLanguageRef.value ?: currentExpectedRef.value
+            whisperEngine.stop()
+            expected = source
             val target = source.other()
             status = "Translating to ${target.display}"
             statusDetail = "Detected ${source.display}. Checking the on-device translation model."
@@ -311,71 +274,8 @@ private fun LiveConversationScreen() {
         }
     }
 
-    DisposableEffect(recognizer) {
-        recognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                status = if (android.os.Build.VERSION.SDK_INT >= 34) {
-                    "Listening for Tamil or Kannada"
-                } else {
-                    "Listening to ${currentExpectedRef.value.display}"
-                }
-            }
-            override fun onBeginningOfSpeech() { statusDetail = "Speech detected…" }
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { statusDetail = "Processing your sentence…" }
-            override fun onError(error: Int) {
-                if (!activeRef.value || pausedRef.value) return
-                if (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                    status = "Listening to ${currentExpectedRef.value.display}"
-                    statusDetail = "Didn't catch that. Please speak again."
-                    handler.postDelayed({ startListeningRef.value?.invoke() }, 900)
-                } else {
-                    status = "Error"
-                    errorText = when (error) {
-                        SpeechRecognizer.ERROR_NETWORK -> "Speech service network error. Check your connection."
-                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech service timed out. Retry when the connection is stable."
-                        SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error. Check microphone access."
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required."
-                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "${currentExpectedRef.value.display} speech recognition is not supported by the installed service."
-                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "${currentExpectedRef.value.display} speech model is unavailable. Check your speech service language downloads."
-                        else -> "Speech recognition failed (code $error). Tap Retry."
-                    }
-                }
-            }
-            override fun onResults(results: Bundle?) {
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!spoken.isNullOrBlank()) processSpeechRef.value?.invoke(spoken)
-                else if (activeRef.value && !pausedRef.value) handler.postDelayed({ startListeningRef.value?.invoke() }, 500)
-            }
-            override fun onPartialResults(partialResults: Bundle?) {
-                partialText = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-            }
-            override fun onLanguageDetection(results: Bundle) {
-                if (android.os.Build.VERSION.SDK_INT >= 34) {
-                    val tag = results.getString(SpeechRecognizer.DETECTED_LANGUAGE).orEmpty()
-                    val detected = when {
-                        tag.startsWith("ta", ignoreCase = true) -> TalkLanguage.TAMIL
-                        tag.startsWith("kn", ignoreCase = true) -> TalkLanguage.KANNADA
-                        else -> null
-                    }
-                    if (detected != null) {
-                        detectedLanguageRef.value = detected
-                        status = "Listening to ${detected.display}"
-                        statusDetail = "Detected language: ${detected.display}"
-                    }
-                }
-            }
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-        onDispose {
-            try { recognizer?.cancel(); recognizer?.destroy() } catch (_: Exception) {}
-            translatorRef.value?.close()
-            tts.stop()
-            tts.shutdown()
-        }
+    DisposableEffect(whisperEngine) {
+        onDispose { whisperEngine.release(); translatorRef.value?.close(); tts.stop(); tts.shutdown() }
     }
 
     DisposableEffect(tts) {
@@ -411,7 +311,6 @@ private fun LiveConversationScreen() {
             activeRef.value = true
             pausedRef.value = false
             expected = TalkLanguage.TAMIL
-            currentExpectedRef.value = TalkLanguage.TAMIL
             beginListening()
         } else {
             status = "Error"
@@ -442,7 +341,7 @@ private fun LiveConversationScreen() {
         paused = false
         activeRef.value = false
         pausedRef.value = false
-        recognizer?.cancel()
+        whisperEngine.stop()
         tts.stop()
         status = "Ready"
         statusDetail = "Conversation ended. Your text remains visible until you leave this screen."
@@ -509,7 +408,6 @@ private fun LiveConversationScreen() {
                             onClick = {
                                 recognizer?.cancel()
                                 expected = currentExpectedRef.value.other()
-                                currentExpectedRef.value = expected
                                 status = "Listening to ${expected.display}"
                                 handler.postDelayed({ beginListening() }, 350)
                             },
@@ -558,7 +456,7 @@ private fun LiveConversationScreen() {
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text("Translation: on-device ML Kit • Speech: Android speech service • No audio recordings saved", color = Muted, fontSize = 9.sp, textAlign = TextAlign.Center)
+        Text("Translation: on-device ML Kit • Speech: offline Whisper • Temporary audio deleted", color = Muted, fontSize = 9.sp, textAlign = TextAlign.Center)
     }
 }
 
