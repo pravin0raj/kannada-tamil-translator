@@ -132,31 +132,52 @@ class WhisperSpeechEngine(
         recorder = audio
         val frame = ShortArray(1_600) // 100 ms
         val utterance = ArrayList<Short>(sampleRate * 12)
+        val preRoll = ArrayDeque<Short>(sampleRate / 2)
         var speechStarted = false
         var silentFrames = 0
         var speechFrames = 0
+        var noiseRms = 90.0
         onState("Listening")
         audio.startRecording()
         try {
             while (running.get()) {
                 val count = audio.read(frame, 0, frame.size)
+                if (count == AudioRecord.ERROR_INVALID_OPERATION || count == AudioRecord.ERROR_BAD_VALUE) {
+                    throw IllegalStateException("Microphone read failed ($count). Check microphone permission and try again.")
+                }
                 if (count <= 0) continue
                 var energy = 0.0
                 for (i in 0 until count) energy += frame[i].toDouble() * frame[i].toDouble()
                 val rms = kotlin.math.sqrt(energy / count)
-                val voice = rms > 520.0
-                if (voice) {
-                    speechStarted = true
+                // Adapt to quiet microphones and background noise instead of relying
+                // on one fixed RMS threshold for every phone and environment.
+                val threshold = maxOf(220.0, noiseRms * 2.4)
+                val voice = rms > threshold
+                if (!speechStarted) {
+                    if (voice) {
+                        speechStarted = true
+                        speechFrames = 1
+                        silentFrames = 0
+                        while (preRoll.isNotEmpty()) utterance.add(preRoll.removeFirst())
+                    } else {
+                        noiseRms = (noiseRms * 0.92) + (rms * 0.08)
+                        for (i in 0 until count) {
+                            preRoll.addLast(frame[i])
+                            if (preRoll.size > sampleRate / 2) preRoll.removeFirst()
+                        }
+                    }
+                } else if (voice) {
                     speechFrames++
                     silentFrames = 0
-                } else if (speechStarted) {
+                } else {
                     silentFrames++
                 }
                 if (speechStarted) for (i in 0 until count) utterance.add(frame[i])
                 val maxSamples = sampleRate * 14
-                if (speechStarted && ((silentFrames >= 10 && speechFrames >= 3) || utterance.size >= maxSamples)) {
+                if (speechStarted && ((silentFrames >= 12 && speechFrames >= 2) || utterance.size >= maxSamples)) {
                     val samples = utterance.toShortArray()
                     utterance.clear()
+                    preRoll.clear()
                     speechStarted = false
                     silentFrames = 0
                     speechFrames = 0
@@ -200,8 +221,13 @@ class WhisperSpeechEngine(
             )
             val transcript = result.text.trim()
             val language = detectScript(transcript)
-            if (transcript.isNotBlank() && language != null) onText(language, transcript)
-            else if (transcript.isNotBlank()) onError("Could not confidently identify Tamil or Kannada. Please repeat the sentence.")
+            if (transcript.isNotBlank() && language != null) {
+                onText(language, transcript)
+            } else if (transcript.isNotBlank()) {
+                onError("Speech was detected, but the language was unclear. Please speak one full sentence.")
+            } else {
+                onState("No speech recognised — keep speaking")
+            }
         } finally {
             wav.delete()
         }
