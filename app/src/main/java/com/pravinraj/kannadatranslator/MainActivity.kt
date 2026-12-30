@@ -218,7 +218,6 @@ private fun LiveConversationScreen() {
             status = "Translating to ${target.display}"
             statusDetail = "Detected ${source.display}. Checking the on-device translation model."
             expected = target
-            currentExpectedRef.value = target
             translatorRef.value?.close()
             val options = TranslatorOptions.Builder()
                 .setSourceLanguage(source.tag)
@@ -325,7 +324,6 @@ private fun LiveConversationScreen() {
             activeRef.value = true
             pausedRef.value = false
             expected = TalkLanguage.TAMIL
-            currentExpectedRef.value = TalkLanguage.TAMIL
             if (!ttsReady) {
                 status = "Checking voice service"
                 statusDetail = if (ttsError.isNotBlank()) ttsError else "Waiting for Android text-to-speech."
@@ -396,7 +394,7 @@ private fun LiveConversationScreen() {
                                 } else {
                                     paused = true
                                     pausedRef.value = true
-                                    recognizer?.cancel()
+                                    whisperEngine.stop()
                                     tts.stop()
                                     status = "Paused"
                                     statusDetail = "Tap Resume when you're ready."
@@ -406,8 +404,8 @@ private fun LiveConversationScreen() {
                         ) { Text(if (paused) "Resume" else "Pause") }
                         OutlinedButton(
                             onClick = {
-                                recognizer?.cancel()
-                                expected = currentExpectedRef.value.other()
+                                whisperEngine.stop()
+                                expected = expected.other()
                                 status = "Listening to ${expected.display}"
                                 handler.postDelayed({ beginListening() }, 350)
                             },
