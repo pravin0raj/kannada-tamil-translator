@@ -11,6 +11,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -71,7 +72,22 @@ class WhisperSpeechEngine(
                             }
                         }
                     }
-                    if (partial.length() < 100_000_000L) throw IllegalStateException("Downloaded Whisper model is incomplete.")
+                    if (partial.length() != MODEL_SIZE_BYTES) {
+                        throw IllegalStateException("Whisper model download is incomplete. Please retry.")
+                    }
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    partial.inputStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            digest.update(buffer, 0, count)
+                        }
+                    }
+                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualSha256.equals(MODEL_SHA256, ignoreCase = true)) {
+                        throw IllegalStateException("Whisper model verification failed. Please retry.")
+                    }
                     if (!partial.renameTo(modelFile)) throw IllegalStateException("Could not save Whisper model.")
                 } finally {
                     connection.disconnect()
@@ -229,6 +245,9 @@ class WhisperSpeechEngine(
     }
 
     companion object {
-        private const val MODEL_URL = "https://huggingface.co/ggml-org/whisper.cpp/resolve/main/ggml-base.bin"
+        // Canonical multilingual base model from the upstream whisper.cpp model repository.
+        private const val MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+        private const val MODEL_SIZE_BYTES = 147_951_465L
+        private const val MODEL_SHA256 = "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"
     }
 }
